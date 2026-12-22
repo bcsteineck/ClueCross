@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { formatLocalInstant, formatPublishDate, formatPublishDateShort, formatReleaseInstant, formatReleaseInstantShort } from './formatPublication'
+import { formatLocalInstant, formatPublishDate, formatPublishDateShort, formatPublishMonth, formatReleaseInstant, formatReleaseInstantShort } from './formatPublication'
 
 afterEach(() => {
   vi.unstubAllEnvs()
@@ -10,6 +10,11 @@ describe('publication date formatting', () => {
     expect(formatPublishDate('2026-10-04')).toBe('October 4, 2026')
     expect(formatPublishDate('2027-01-01')).toBe('January 1, 2027')
     expect(formatPublishDate('2028-02-29')).toBe('February 29, 2028')
+  })
+
+  it('formats the month a DateKey falls in', () => {
+    expect(formatPublishMonth('2026-12-31')).toBe('December 2026')
+    expect(formatPublishMonth('2027-01-01')).toBe('January 2027')
   })
 
   it('shows release instants in Eastern time, across DST', () => {
@@ -32,6 +37,8 @@ describe('publication date formatting', () => {
       vi.stubEnv('TZ', tz)
       expect(formatPublishDate('2026-10-04'), tz).toBe('October 4, 2026')
       expect(formatPublishDate('2027-01-01'), tz).toBe('January 1, 2027')
+      expect(formatPublishMonth('2027-01-01'), tz).toBe('January 2027')
+      expect(formatPublishMonth('2026-12-31'), tz).toBe('December 2026')
       expect(formatReleaseInstant('2026-10-04T02:00:00.000Z'), tz).toBe('October 3 at 10:00 PM ET')
       expect(formatPublishDateShort('2027-01-01'), tz).toBe('01/01/27')
       expect(formatReleaseInstantShort('2026-10-04T02:00:00.000Z'), tz).toEqual({ date: '10/03', time: '10 PM' })
