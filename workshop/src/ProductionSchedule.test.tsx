@@ -191,3 +191,233 @@ describe('Production Schedule', () => {
     expect(client.remove).not.toHaveBeenCalled()
   })
 })
+
+// A calendar on December 22, 2026: history across a month and a year
+// boundary, the current puzzle, and a queue running into January.
+const HISTORY: Schedule = {
+  asOf: '2026-12-22T16:00:00.000Z',
+  entries: [
+    entry('fireworks', 'Fireworks', '2025-12-31', 'released', '2025-12-31T03:00:00.000Z'),
+    entry('pumpkins', 'Pumpkins', '2026-11-29', 'released', '2026-11-29T03:00:00.000Z'),
+    entry('harvest', 'Harvest', '2026-11-30', 'released', '2026-11-30T03:00:00.000Z'),
+    entry('winter', 'Winter', '2026-12-01', 'released', '2026-12-01T03:00:00.000Z'), // released November 30, ET
+    entry('snow', 'Snow', '2026-12-20', 'released', '2026-12-20T03:00:00.000Z'),
+    entry('solstice', 'Solstice', '2026-12-21', 'released', '2026-12-21T03:00:00.000Z'),
+    entry('holidays', 'Holidays', '2026-12-22', 'current', '2026-12-22T03:00:00.000Z'),
+    entry('cookies', 'Cookies', '2026-12-23', 'scheduled', '2026-12-23T03:00:00.000Z'),
+    entry('gifts', 'Gifts', '2026-12-24', 'scheduled', '2026-12-24T03:00:00.000Z'),
+    entry('newyear', 'New Year', '2027-01-01', 'scheduled', '2027-01-01T03:00:00.000Z'),
+  ],
+  summary: { currentDate: '2026-12-22', lastScheduledDate: '2027-01-01', scheduledCount: 3, filledThrough: '2026-12-24', daysAhead: 2, gaps: [], missedDates: [] },
+}
+
+const withEntries = (entries: ScheduleEntry[]): Schedule => ({ ...HISTORY, entries })
+const scheduleOk = (schedule: Schedule) => ({ ok: true as const, body: { status: 'ok' as const, schedule } })
+
+function historyClient(schedules: Schedule[] = [], overrides: Partial<ProductionClient> = {}) {
+  const reads = vi.fn<ProductionClient['schedule']>(async () => scheduleOk(schedules.at(-1) ?? HISTORY))
+  for (const schedule of schedules) reads.mockResolvedValueOnce(scheduleOk(schedule))
+  return fakeClient({ schedule: reads, previewPuzzle: vi.fn(async () => ({ ok: false as const })), ...overrides })
+}
+
+const monthButton = (month: string) => screen.getByRole('button', { name: new RegExp(`^${month},`) })
+const monthRows = (month: string) => {
+  const panel = document.getElementById(monthButton(month).getAttribute('aria-controls') ?? '') as HTMLElement
+  return within(panel).queryAllByRole('row', { hidden: true })
+}
+const clues = (rows: HTMLElement[]) => rows.map((tableRow) => tableRow.querySelector('.ws-schedule__puzzle')?.firstChild?.textContent?.trim())
+const upcomingRows = () => {
+  const section = screen.getByRole('heading', { name: 'Current & Scheduled' }).closest('tbody') as HTMLElement
+  return within(section).getAllByRole('row').filter((tableRow) => tableRow.classList.contains('ws-schedule__row'))
+}
+const expandedMonths = () =>
+  screen
+    .getAllByRole('button', { name: /^\w+ \d{4},/ })
+    .filter((button) => button.getAttribute('aria-expanded') === 'true')
+    .map((button) => button.textContent)
+
+describe('Production Schedule sections and Published History', () => {
+  it('shows the current puzzle, then the scheduled queue in date order', async () => {
+    render(<ProductionSchedule client={historyClient()} />)
+    await screen.findByText('Holidays')
+    expect(screen.getByRole('heading', { level: 3, name: 'Current & Scheduled' })).toBeTruthy()
+    expect(clues(upcomingRows())).toEqual(['Holidays', 'Cookies', 'Gifts', 'New Year'])
+    expect(within(upcomingRows()[0]).getByText('Current')).toBeTruthy()
+    // Preview and Remove stay where they were.
+    expect(within(upcomingRows()[0]).getByRole('button', { name: 'Preview Holidays (holidays)' })).toBeTruthy()
+    expect(within(upcomingRows()[0]).queryByRole('button', { name: /Remove/ })).toBeNull()
+    expect(within(upcomingRows()[1]).getByRole('button', { name: 'Remove Cookies (cookies) from the schedule…' })).toBeTruthy()
+    // The Overview is unchanged.
+    expect(within(screen.getByRole('region', { name: 'Schedule Overview' })).getByText('December 22, 2026')).toBeTruthy()
+  })
+
+  it('groups released puzzles by puzzle-date month, newest first, with only the newest month open', async () => {
+    render(<ProductionSchedule client={historyClient()} />)
+    await screen.findByText('Holidays')
+    expect(screen.getByRole('heading', { level: 3, name: 'Published History' })).toBeTruthy()
+
+    const months = screen.getAllByRole('button', { name: /^\w+ \d{4},/ })
+    expect(months.map((button) => button.textContent)).toEqual(['December 2026, 3 puzzles', 'November 2026, 2 puzzles', 'December 2025, 1 puzzle'])
+    expect(months.map((button) => button.getAttribute('aria-expanded'))).toEqual(['true', 'false', 'false'])
+    expect(months.map((button) => button.closest('h4'))).not.toContain(null)
+
+    // Winter released on the evening of November 30 but is December's puzzle.
+    expect(clues(monthRows('December 2026'))).toEqual(['Solstice', 'Snow', 'Winter'])
+    expect(clues(monthRows('November 2026'))).toEqual(['Harvest', 'Pumpkins'])
+    expect(clues(monthRows('December 2025'))).toEqual(['Fireworks'])
+
+    // Collapsed months keep their rows out of view and out of the accessibility tree.
+    expect(screen.getByText('Solstice')).toBeTruthy()
+    expect(screen.queryByRole('cell', { name: /Harvest/ })).toBeNull()
+    expect(document.getElementById(monthButton('November 2026').getAttribute('aria-controls')!)?.hidden).toBe(true)
+  })
+
+  it('opens and closes several months independently, by pointer and keyboard', async () => {
+    const user = userEvent.setup()
+    render(<ProductionSchedule client={historyClient()} />)
+    await screen.findByText('Holidays')
+
+    await user.click(monthButton('November 2026'))
+    monthButton('December 2025').focus()
+    await user.keyboard('{Enter}')
+    expect(expandedMonths()).toEqual(['December 2026, 3 puzzles', 'November 2026, 2 puzzles', 'December 2025, 1 puzzle'])
+    expect(screen.getByRole('cell', { name: /Harvest/ })).toBeTruthy()
+
+    monthButton('December 2026').focus()
+    await user.keyboard(' ')
+    expect(monthButton('December 2026').getAttribute('aria-expanded')).toBe('false')
+    expect(screen.queryByRole('cell', { name: /Solstice/ })).toBeNull()
+    expect(expandedMonths()).toEqual(['November 2026, 2 puzzles', 'December 2025, 1 puzzle'])
+    expect(document.activeElement).toBe(monthButton('December 2026'))
+  })
+
+  it('keeps months open or closed through Preview and Refresh', async () => {
+    const client = historyClient()
+    const user = userEvent.setup()
+    render(<ProductionSchedule client={client} />)
+    await screen.findByText('Holidays')
+    await user.click(monthButton('December 2026'))
+    await user.click(monthButton('November 2026'))
+
+    await user.click(screen.getByRole('button', { name: 'Preview Harvest (harvest)' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Harvest' })
+    await user.click(within(dialog).getByRole('button', { name: 'Close' }))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(expandedMonths()).toEqual(['November 2026, 2 puzzles'])
+
+    await user.click(screen.getByRole('button', { name: 'Refresh' }))
+    await waitFor(() => expect(client.schedule).toHaveBeenCalledTimes(2))
+    await screen.findByText('Holidays')
+    expect(expandedMonths()).toEqual(['November 2026, 2 puzzles'])
+  })
+
+  it('previews a released puzzle from any month', async () => {
+    const client = historyClient()
+    const user = userEvent.setup()
+    render(<ProductionSchedule client={client} />)
+    await screen.findByText('Holidays')
+    await user.click(monthButton('December 2025'))
+    await user.click(screen.getByRole('button', { name: 'Preview Fireworks (fireworks)' }))
+    expect(await screen.findByRole('dialog', { name: 'Fireworks' })).toBeTruthy()
+    expect(client.previewPuzzle).toHaveBeenCalledWith({ puzzleId: 'fireworks', expectedFingerprint: HISTORY.entries[0].contentFingerprint })
+  })
+
+  it('reorganizes after a removal refresh, keeping the months as they were', async () => {
+    const cookies = HISTORY.entries[7]
+    const afterRemoval = withEntries(
+      HISTORY.entries
+        .filter((item) => item.puzzleId !== 'cookies')
+        .map((item) => (item.puzzleId === 'gifts' ? { ...item, publishDate: '2026-12-23', releaseInstant: '2026-12-23T03:00:00.000Z' } : item)),
+    )
+    const moves = [{ puzzleId: 'gifts', clue: 'Gifts', from: '2026-12-24', to: '2026-12-23' }]
+    const client = historyClient([HISTORY, afterRemoval], {
+      previewRemoval: vi.fn<ProductionClient['previewRemoval']>(async () => ({ ok: true, body: { status: 'removable', target: cookies, moves } })),
+      remove: vi.fn<ProductionClient['remove']>(async () => ({ ok: true, body: { status: 'removed', removed: cookies, moves } })),
+    })
+    const user = userEvent.setup()
+    render(<ProductionSchedule client={client} />)
+    await screen.findByText('Holidays')
+    await user.click(monthButton('November 2026'))
+
+    await user.click(screen.getByRole('button', { name: /Remove Cookies/ }))
+    const panel = screen.getByRole('group', { name: 'Remove from Schedule' })
+    await user.type(await within(panel).findByLabelText(/Type the puzzle ID/), 'cookies')
+    await user.click(within(panel).getByRole('button', { name: 'Remove from Schedule' }))
+    await within(panel).findByText(/Removed Cookies/)
+    await waitFor(() => expect(clues(upcomingRows())).toEqual(['Holidays', 'Gifts', 'New Year']))
+    expect(within(upcomingRows()[1]).getByText('December 23, 2026')).toBeTruthy()
+    expect(expandedMonths()).toEqual(['December 2026, 3 puzzles', 'November 2026, 2 puzzles'])
+  })
+
+  it('moves a puzzle into history when a newer one is published and released', async () => {
+    // A later read: Holidays has released, Cookies is current, and a new puzzle was published.
+    const later = withEntries([
+      ...HISTORY.entries.map((item) =>
+        item.puzzleId === 'holidays' ? { ...item, status: 'released' as const } : item.puzzleId === 'cookies' ? { ...item, status: 'current' as const, removable: false } : item,
+      ),
+      entry('skating', 'Skating', '2027-01-02', 'scheduled', '2027-01-02T03:00:00.000Z'),
+    ])
+    const client = historyClient([HISTORY, later])
+    const user = userEvent.setup()
+    render(<ProductionSchedule client={client} />)
+    await screen.findByText('Holidays')
+    await user.click(monthButton('December 2025'))
+    await user.click(screen.getByRole('button', { name: 'Refresh' }))
+
+    await screen.findByText('Skating')
+    expect(clues(upcomingRows())).toEqual(['Cookies', 'Gifts', 'New Year', 'Skating'])
+    expect(monthButton('December 2026').textContent).toBe('December 2026, 4 puzzles')
+    expect(clues(monthRows('December 2026'))).toEqual(['Holidays', 'Solstice', 'Snow', 'Winter'])
+    expect(expandedMonths()).toEqual(['December 2026, 4 puzzles', 'December 2025, 1 puzzle'])
+  })
+
+  it('opens the newest month by default when a new month starts', async () => {
+    const january = withEntries([
+      ...HISTORY.entries.map((item) => (item.status === 'scheduled' ? item : { ...item, status: 'released' as const })).filter((item) => item.status === 'released'),
+      entry('cookies', 'Cookies', '2027-01-01', 'released', '2027-01-01T03:00:00.000Z'),
+      entry('gifts', 'Gifts', '2027-01-02', 'current', '2027-01-02T03:00:00.000Z'),
+    ])
+    const client = historyClient([HISTORY, january])
+    const user = userEvent.setup()
+    render(<ProductionSchedule client={client} />)
+    await screen.findByText('Holidays')
+    await user.click(screen.getByRole('button', { name: 'Refresh' }))
+    await waitFor(() => expect(monthButton('January 2027')).toBeTruthy())
+    expect(expandedMonths()).toEqual(['January 2027, 1 puzzle'])
+  })
+
+  it.each<[string, ScheduleEntry[], string[], number]>([
+    ['an empty calendar', [], ['No current or scheduled puzzles.', 'No puzzles have been released yet.'], 0],
+    ['nothing released yet', HISTORY.entries.filter((item) => item.status === 'scheduled'), ['No puzzles have been released yet.'], 0],
+    ['nothing current or scheduled', HISTORY.entries.filter((item) => item.status === 'released'), ['No current or scheduled puzzles.'], 3],
+  ])('shows an empty state for %s', async (_label, entries, messages, monthCount) => {
+    render(<ProductionSchedule client={historyClient([withEntries(entries)])} />)
+    await screen.findByRole('heading', { name: 'Published History' })
+    for (const message of messages) expect(screen.getByText(message)).toBeTruthy()
+    for (const message of ['No current or scheduled puzzles.', 'No puzzles have been released yet.'].filter((item) => !messages.includes(item))) {
+      expect(screen.queryByText(message)).toBeNull()
+    }
+    expect(screen.queryAllByRole('button', { name: /^\w+ \d{4},/ })).toHaveLength(monthCount)
+  })
+
+  it('keeps one table so every section shares the same columns and compact cells', async () => {
+    render(<ProductionSchedule client={historyClient()} />)
+    await screen.findByText('Holidays')
+    const tables = screen.getAllByRole('table')
+    expect(tables).toHaveLength(1)
+    expect(within(tables[0]).getAllByRole('columnheader').map((header) => header.textContent)).toEqual(['Date', 'Puzzle', 'Status', 'Releases (ET)', 'Actions'])
+    for (const tableRow of [...tables[0].querySelectorAll('.ws-schedule__section, .ws-schedule__month')]) {
+      expect(tableRow.querySelector('td')?.getAttribute('colspan')).toBe('5')
+    }
+
+    const solstice = row('Solstice')
+    const short = [...solstice.querySelectorAll('.ws-schedule__short')].map((element) => [element.textContent, element.getAttribute('aria-hidden')])
+    expect(short).toEqual([
+      ['12/21/26', 'true'],
+      ['R', 'true'],
+      ['12/20 10 PM', 'true'],
+    ])
+    expect(within(solstice).getByRole('button', { name: 'Preview Solstice (solstice)' }).querySelector('svg')?.getAttribute('aria-hidden')).toBe('true')
+    expect(monthButton('December 2026').querySelector('svg')?.getAttribute('aria-hidden')).toBe('true')
+  })
+})

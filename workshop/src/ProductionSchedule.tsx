@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
+import type { ReactNode } from 'react'
 import type {
   ProductionRemoveBody,
   ProductionRemovePreviewBody,
@@ -9,8 +10,15 @@ import type {
 import type { ProductionClient } from './production/productionClient'
 import { createPuzzlePreviewCache } from './production/puzzlePreviewCache'
 import type { PuzzlePreviewCache } from './production/puzzlePreviewCache'
+import { scheduleSections } from './production/scheduleSections'
 import { PuzzlePreviewDialog } from './PuzzlePreviewDialog'
-import { formatPublishDate, formatPublishDateShort, formatReleaseInstant, formatReleaseInstantShort } from './publishing/formatPublication'
+import {
+  formatPublishDate,
+  formatPublishDateShort,
+  formatPublishMonth,
+  formatReleaseInstant,
+  formatReleaseInstantShort,
+} from './publishing/formatPublication'
 
 interface ProductionScheduleProps {
   client: ProductionClient
@@ -28,12 +36,13 @@ type RemovalState =
 
 const STATUS_LABEL: Record<ScheduleStatus, string> = { released: 'Released', current: 'Current', scheduled: 'Scheduled' }
 const STATUS_BADGE: Record<ScheduleStatus, string> = { released: 'R', current: 'C', scheduled: 'S' }
+const COLUMN_COUNT = 5
 
-// The Production calendar as the operator manages it: released history,
-// the current puzzle, and the scheduled future queue. Statuses come from
-// the server's database time. Only scheduled puzzles can be removed; the
-// server re-checks that inside the removal transaction. Any puzzle can be
-// previewed (read-only); its content is fetched only then.
+// The Production calendar as the operator manages it: the current puzzle
+// and the scheduled future queue, then the released history by month.
+// Statuses come from the server's database time. Only scheduled puzzles
+// can be removed; the server re-checks that inside the removal transaction.
+// Any puzzle can be previewed (read-only); its content is fetched only then.
 export function ProductionSchedule({ client, previewCache }: ProductionScheduleProps) {
   const [load, setLoad] = useState<LoadState>({ kind: 'loading' })
   const [removal, setRemoval] = useState<RemovalState | null>(null)
@@ -42,6 +51,10 @@ export function ProductionSchedule({ client, previewCache }: ProductionScheduleP
   const panelHeadingRef = useRef<HTMLHeadingElement>(null)
   const [ownCache] = useState(createPuzzlePreviewCache)
   const [previewing, setPreviewing] = useState<ScheduleEntry | null>(null)
+  // Months the operator opened or closed ("YYYY-MM" → expanded). Any other
+  // month follows the default: only the newest is open. Kept here, above the
+  // table, so it survives refreshes and the Preview dialog.
+  const [monthToggles, setMonthToggles] = useState<ReadonlyMap<string, boolean>>(() => new Map())
 
   const refresh = useCallback(async () => {
     setLoad({ kind: 'loading' })
@@ -91,6 +104,16 @@ export function ProductionSchedule({ client, previewCache }: ProductionScheduleP
   }
 
   const busy = removal?.kind === 'previewing' || removal?.kind === 'removing'
+  const sections = load.kind === 'ready' ? scheduleSections(load.schedule.entries) : null
+  const row = (entry: ScheduleEntry) => (
+    <ScheduleRow
+      key={entry.puzzleId}
+      entry={entry}
+      removeDisabled={busy}
+      onPreview={() => setPreviewing(entry)}
+      onRemove={() => void startRemoval(entry)}
+    />
+  )
 
   return (
     <section className="ws-schedule" aria-labelledby="ws-schedule-heading">
@@ -108,14 +131,15 @@ export function ProductionSchedule({ client, previewCache }: ProductionScheduleP
         {load.kind === 'failed' && <p className="ws-publish__problem">{load.message}</p>}
       </div>
 
-      {load.kind === 'ready' && (
+      {load.kind === 'ready' && sections && (
         <>
           <ScheduleSummaryView schedule={load.schedule} />
           {/* On a narrower workspace each cell shows its compact form (the "--short"
               spans) and the full one stays as visually hidden text, so screen
-              readers always hear the full date, status, and release time. */}
+              readers always hear the full date, status, and release time.
+              One table holds every section so the columns line up throughout. */}
           <table className="ws-schedule__table">
-            <caption className="ws-visually-hidden">Production calendar, oldest first</caption>
+            <caption className="ws-visually-hidden">Production calendar: current and scheduled puzzles, then published history by month</caption>
             <thead>
               <tr>
                 <th scope="col">Date</th>
@@ -128,65 +152,49 @@ export function ProductionSchedule({ client, previewCache }: ProductionScheduleP
               </tr>
             </thead>
             <tbody>
-              {load.schedule.entries.map((entry) => {
-                const release = formatReleaseInstantShort(entry.releaseInstant)
-                return (
-                  <tr key={entry.puzzleId} className={`ws-schedule__row ws-schedule__row--${entry.status}`}>
-                    <td>
-                      <span className="ws-schedule__full">{formatPublishDate(entry.publishDate)}</span>
-                      <span className="ws-schedule__short" aria-hidden="true">
-                        {formatPublishDateShort(entry.publishDate)}
-                      </span>
-                    </td>
-                    <td className="ws-schedule__puzzle">
-                      {entry.clue} <span className="ws-muted-inline">{entry.puzzleId}</span>
-                    </td>
-                    <td>
-                      <span className={`ws-status ws-status--${entry.status}`}>
-                        <span className="ws-schedule__full">{STATUS_LABEL[entry.status]}</span>
-                        <span className="ws-schedule__short" aria-hidden="true">
-                          {STATUS_BADGE[entry.status]}
-                        </span>
-                      </span>
-                    </td>
-                    <td>
-                      <span className="ws-schedule__full">{formatReleaseInstant(entry.releaseInstant)}</span>
-                      <span className="ws-schedule__short ws-schedule__release" aria-hidden="true">
-                        <span>{release.date}</span> <span>{release.time}</span>
-                      </span>
-                    </td>
-                    <td>
-                      <div className="ws-schedule__actions">
-                        <button
-                          type="button"
-                          className="ws-button ws-button--tertiary ws-schedule__action"
-                          onClick={() => setPreviewing(entry)}
-                          aria-label={`Preview ${entry.clue} (${entry.puzzleId})`}
-                          aria-haspopup="dialog"
-                        >
-                          <EyeIcon />
-                          <span className="ws-schedule__action-label">Preview</span>
-                        </button>
-                        {entry.removable && (
+              <SectionHeading>Current &amp; Scheduled</SectionHeading>
+              {sections.upcoming.map(row)}
+              {sections.upcoming.length === 0 && <EmptyRow>No current or scheduled puzzles.</EmptyRow>}
+            </tbody>
+            <tbody>
+              <SectionHeading>Published History</SectionHeading>
+              {sections.history.length === 0 && <EmptyRow>No puzzles have been released yet.</EmptyRow>}
+            </tbody>
+            {sections.history.map((month, index) => {
+              const expanded = monthToggles.get(month.key) ?? index === 0
+              const panelId = `ws-schedule-month-${month.key}`
+              const count = month.entries.length
+              return (
+                <Fragment key={month.key}>
+                  <tbody>
+                    <tr className="ws-schedule__month">
+                      <td colSpan={COLUMN_COUNT}>
+                        <h4 className="ws-schedule__month-heading">
                           <button
                             type="button"
-                            className="ws-button ws-button--secondary ws-schedule__action ws-schedule__action--remove"
-                            onClick={() => void startRemoval(entry)}
-                            disabled={busy || load.kind !== 'ready'}
-                            aria-label={`Remove ${entry.clue} (${entry.puzzleId}) from the schedule…`}
+                            className="ws-schedule__month-toggle"
+                            aria-expanded={expanded}
+                            aria-controls={panelId}
+                            onClick={() => setMonthToggles((toggles) => new Map(toggles).set(month.key, !expanded))}
                           >
-                            <TrashIcon />
-                            <span className="ws-schedule__action-label">Remove from Schedule…</span>
+                            <ChevronIcon />
+                            <span className="ws-schedule__month-label">{formatPublishMonth(month.sampleDate)}</span>
+                            <span className="ws-visually-hidden">, </span>
+                            <span className="ws-schedule__month-count">
+                              {count} {count === 1 ? 'puzzle' : 'puzzles'}
+                            </span>
                           </button>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                )
-              })}
-            </tbody>
+                        </h4>
+                      </td>
+                    </tr>
+                  </tbody>
+                  <tbody id={panelId} hidden={!expanded}>
+                    {month.entries.map(row)}
+                  </tbody>
+                </Fragment>
+              )
+            })}
           </table>
-          {load.schedule.entries.length === 0 && <p className="ws-muted">The Production calendar is empty.</p>}
         </>
       )}
 
@@ -219,6 +227,94 @@ export function ProductionSchedule({ client, previewCache }: ProductionScheduleP
   )
 }
 
+function ScheduleRow({
+  entry,
+  removeDisabled,
+  onPreview,
+  onRemove,
+}: {
+  entry: ScheduleEntry
+  removeDisabled: boolean
+  onPreview: () => void
+  onRemove: () => void
+}) {
+  const release = formatReleaseInstantShort(entry.releaseInstant)
+  return (
+    <tr className={`ws-schedule__row ws-schedule__row--${entry.status}`}>
+      <td>
+        <span className="ws-schedule__full">{formatPublishDate(entry.publishDate)}</span>
+        <span className="ws-schedule__short" aria-hidden="true">
+          {formatPublishDateShort(entry.publishDate)}
+        </span>
+      </td>
+      <td className="ws-schedule__puzzle">
+        {entry.clue} <span className="ws-muted-inline">{entry.puzzleId}</span>
+      </td>
+      <td>
+        <span className={`ws-status ws-status--${entry.status}`}>
+          <span className="ws-schedule__full">{STATUS_LABEL[entry.status]}</span>
+          <span className="ws-schedule__short" aria-hidden="true">
+            {STATUS_BADGE[entry.status]}
+          </span>
+        </span>
+      </td>
+      <td>
+        <span className="ws-schedule__full">{formatReleaseInstant(entry.releaseInstant)}</span>
+        <span className="ws-schedule__short ws-schedule__release" aria-hidden="true">
+          <span>{release.date}</span> <span>{release.time}</span>
+        </span>
+      </td>
+      <td>
+        <div className="ws-schedule__actions">
+          <button
+            type="button"
+            className="ws-button ws-button--tertiary ws-schedule__action"
+            onClick={onPreview}
+            aria-label={`Preview ${entry.clue} (${entry.puzzleId})`}
+            aria-haspopup="dialog"
+          >
+            <EyeIcon />
+            <span className="ws-schedule__action-label">Preview</span>
+          </button>
+          {entry.removable && (
+            <button
+              type="button"
+              className="ws-button ws-button--secondary ws-schedule__action ws-schedule__action--remove"
+              onClick={onRemove}
+              disabled={removeDisabled}
+              aria-label={`Remove ${entry.clue} (${entry.puzzleId}) from the schedule…`}
+            >
+              <TrashIcon />
+              <span className="ws-schedule__action-label">Remove from Schedule…</span>
+            </button>
+          )}
+        </div>
+      </td>
+    </tr>
+  )
+}
+
+// A section's title row, spanning the table.
+function SectionHeading({ children }: { children: ReactNode }) {
+  return (
+    <tr className="ws-schedule__section">
+      <td colSpan={COLUMN_COUNT}>
+        <h3 className="ws-schedule__section-title">{children}</h3>
+      </td>
+    </tr>
+  )
+}
+
+function EmptyRow({ children }: { children: ReactNode }) {
+  return (
+    <tr className="ws-schedule__empty">
+      <td colSpan={COLUMN_COUNT} className="ws-muted">
+        {children}
+      </td>
+    </tr>
+  )
+}
+
 // Icons for the narrow-workspace actions; the buttons keep their full
 // accessible names, and desktop shows the text labels instead.
 function EyeIcon() {
@@ -234,6 +330,15 @@ function TrashIcon() {
   return (
     <svg className="ws-schedule__icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
       <path d="M4 7h16M10 11v6M14 11v6M5 7l1 13h12l1-13M9 7V4h6v3" />
+    </svg>
+  )
+}
+
+// Points down when the month is open, right when it is closed (CSS).
+function ChevronIcon() {
+  return (
+    <svg className="ws-schedule__chevron" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+      <path d="m6 9 6 6 6-6" />
     </svg>
   )
 }

@@ -1332,6 +1332,83 @@ $ws-schedule-full: 880px;
   }
 }
 
+// Section titles and month headers are full-width rows of the one table,
+// so every section keeps the same columns.
+.ws-schedule__table .ws-schedule__section td {
+  padding: $spacing-24 $spacing-8 $spacing-8;
+
+  @container ws-workspace (max-width: #{$ws-schedule-full - 1px}) {
+    padding-inline: 0;
+  }
+}
+
+.ws-schedule__table tbody:first-of-type .ws-schedule__section td {
+  padding-top: $spacing-16;
+}
+
+.ws-schedule__section-title {
+  font-size: $ws-font-meta;
+  font-weight: $font-weight-semibold;
+}
+
+.ws-schedule__table .ws-schedule__month td {
+  padding: 0;
+}
+
+.ws-schedule__month-heading {
+  font-size: inherit;
+}
+
+// A compact, understated disclosure: chevron, month, then the count.
+.ws-schedule__month-toggle {
+  display: flex;
+  align-items: center;
+  gap: $spacing-8;
+  width: 100%;
+  min-height: $ws-touch-height;
+  padding: 0 $spacing-8;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: $font-weight-semibold;
+  text-align: left;
+  cursor: pointer;
+  // Inside the row, so a full-width focus ring isn't clipped at the edges.
+  outline-offset: -3px;
+
+  @include hoverable {
+    &:hover {
+      background: $color-gray-10;
+    }
+  }
+
+  @container ws-workspace (max-width: #{$ws-schedule-full - 1px}) {
+    padding-inline: $spacing-4;
+  }
+}
+
+.ws-schedule__month-count {
+  color: $ws-text-muted;
+  font-size: $ws-font-meta;
+  font-weight: $font-weight-regular;
+}
+
+.ws-schedule__chevron {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: $ws-text-muted;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+
+  [aria-expanded='false'] > & {
+    transform: rotate(-90deg);
+  }
+}
+
 .ws-schedule__row--current td {
   background: $color-brand-secondary-wash;
 }
